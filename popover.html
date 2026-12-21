@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Настройки прокрутки карты</title>
+    <style>
+      :root {
+        --bg: #222639;
+        --paper: #2c3147;
+        --text: #f3f4f6;
+        --muted: #9ca3af;
+        --accent: #bb99ff;
+        --border: rgba(255, 255, 255, 0.12);
+      }
+      * {
+        box-sizing: border-box;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      }
+      body {
+        margin: 0;
+        padding: 12px;
+        background: var(--bg);
+        color: var(--text);
+        font-size: 13px;
+        user-select: none;
+      }
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 12px;
+        padding-bottom: 8px;
+        border-bottom: 1px solid var(--border);
+      }
+      .title {
+        font-weight: 600;
+        font-size: 14px;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 10px;
+      }
+      .section {
+        background: var(--paper);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 10px;
+        margin-bottom: 10px;
+      }
+      label {
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .controls-disabled {
+        opacity: 0.45;
+        pointer-events: none;
+      }
+      input[type="range"] {
+        width: 100%;
+        accent-color: var(--accent);
+        cursor: pointer;
+      }
+      input[type="number"] {
+        width: 66px;
+        padding: 4px 6px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--text);
+        font-size: 12px;
+        text-align: right;
+      }
+      input[type="color"] {
+        width: 32px;
+        height: 26px;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: transparent;
+        cursor: pointer;
+        padding: 0;
+      }
+      button {
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--text);
+        border-radius: 6px;
+        padding: 6px 10px;
+        font-size: 12px;
+        cursor: pointer;
+        transition: opacity 0.15s, border-color 0.15s;
+      }
+      button:hover {
+        border-color: var(--accent);
+      }
+      button.primary {
+        background: var(--accent);
+        color: #111827;
+        border-color: transparent;
+        font-weight: 600;
+      }
+      button.active {
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+      .compass {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 4px;
+        margin-bottom: 8px;
+      }
+      .compass button {
+        padding: 5px 0;
+        font-size: 14px;
+      }
+      .actions {
+        display: flex;
+        gap: 8px;
+      }
+      .actions button {
+        flex: 1;
+      }
+      .switch {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        cursor: pointer;
+        color: var(--text);
+        font-size: 13px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="header">
+      <span class="title">Прокрутка карты</span>
+      <label class="switch">
+        <input id="enabled" type="checkbox" />
+        <span>Вкл</span>
+      </label>
+    </div>
+
+    <div id="panel">
+      <div class="section">
+        <div class="actions">
+          <button id="pauseBtn" class="primary">Пауза</button>
+          <button id="resetBtn" title="Вернуть текстуру в исходное положение">Сброс</button>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="row">
+          <label for="speedNum">Скорость (клеток/сек)</label>
+          <input id="speedNum" type="number" min="0" max="50" step="0.1" value="1" />
+        </div>
+        <input id="speedRange" type="range" min="0" max="10" step="0.1" value="1" />
+      </div>
+
+      <div class="section">
+        <div class="row">
+          <label for="angleNum">Направление (°)</label>
+          <input id="angleNum" type="number" min="0" max="360" step="1" value="180" />
+        </div>
+        <div class="compass" id="compass">
+          <button data-angle="225">↖</button>
+          <button data-angle="270">↑</button>
+          <button data-angle="315">↗</button>
+          <button data-angle="180">←</button>
+          <button id="reverseBtn" title="Развернуть на 180°">⇄</button>
+          <button data-angle="0">→</button>
+          <button data-angle="135">↙</button>
+          <button data-angle="90">↓</button>
+          <button data-angle="45">↘</button>
+        </div>
+        <input id="angleRange" type="range" min="0" max="360" step="1" value="180" />
+      </div>
+
+      <div class="section">
+        <div class="row" style="margin-bottom: 6px;">
+          <label class="switch">
+            <input id="maskEnabled" type="checkbox" checked />
+            <span>Маска краев (шторки)</span>
+          </label>
+        </div>
+        <div class="row" style="margin-bottom: 0;">
+          <label>Цвет маски</label>
+          <div style="display: flex; align-items: center; gap: 6px;">
+            <input id="maskColor" type="color" value="#1e2231" />
+            <button id="maskAutoBtn">Авто</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="./popover.js"></script>
+  </body>
+</html>
