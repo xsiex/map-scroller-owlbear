@@ -3,6 +3,6 @@
   "version": "1.0.0",
   "manifest_version": 1,
   "description": "Бесконечная бесшовная прокрутка карты на локальном слое с настройкой скорости, угла, паузы и автоматической маской краев.",
-  "icon": "icon.svg",
-  "background_url": "background.html"
+  "icon": "/map-scroller-owlbear/icon.svg",
+  "background_url": "/map-scroller-owlbear/background.html"
 }
