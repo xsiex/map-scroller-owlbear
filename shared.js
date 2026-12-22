@@ -1,5 +1,3 @@
-import OBR, { buildEffect } from "https://esm.sh/@owlbear-rodeo/sdk@3";
-
 export const ID = "com.custom.map-scroller";
 export const META_KEY = `${ID}/config`;
 export const EFFECT_TAG = `${ID}/effect`;
@@ -59,50 +57,4 @@ half4 main(float2 coord) {
   return scene.eval(scenePos);
 }
 `.trim();
-}
-
-export async function syncMapEffect(mapItem, config, sceneDpi) {
-  const existing = await OBR.scene.items.getItems(
-    (item) => item.metadata?.[EFFECT_TAG] === mapItem.id
-  );
-
-  if (!config.enabled) {
-    if (existing.length > 0) {
-      await OBR.scene.items.deleteItems(existing.map((i) => i.id));
-    }
-    return;
-  }
-
-  const sksl = buildScrollSksl(config, mapItem, sceneDpi);
-
-  if (existing.length > 0) {
-    const [primary, ...duplicates] = existing;
-    if (duplicates.length > 0) {
-      await OBR.scene.items.deleteItems(duplicates.map((i) => i.id));
-    }
-    await OBR.scene.items.updateItems([primary.id], (items) => {
-      const eff = items[0];
-      if (!eff) return;
-      eff.sksl = sksl;
-      eff.layer = mapItem.layer || "MAP";
-      eff.zIndex = (mapItem.zIndex ?? 0) + 0.5;
-      eff.visible = Boolean(mapItem.visible);
-    });
-  } else {
-    const effect = buildEffect()
-      .name("Map Scroll Effect")
-      .effectType("ATTACHMENT")
-      .sksl(sksl)
-      .attachedTo(mapItem.id)
-      .layer(mapItem.layer || "MAP")
-      .zIndex((mapItem.zIndex ?? 0) + 0.5)
-      .locked(true)
-      .disableHit(true)
-      .disableAutoZIndex(true)
-      .visible(Boolean(mapItem.visible))
-      .metadata({ [EFFECT_TAG]: mapItem.id })
-      .build();
-
-    await OBR.scene.items.addItems([effect]);
-  }
 }
