@@ -1,5 +1,5 @@
 import OBR from "https://esm.sh/@owlbear-rodeo/sdk@3";
-import { META_KEY, normalizeConfig, syncMapEffect } from "./shared.js?v=3";
+import { META_KEY, normalizeConfig } from "./shared.js?v=4";
 
 const params = new URLSearchParams(window.location.search);
 const itemId = params.get("itemId");
@@ -59,22 +59,15 @@ async function commitPatch(patch) {
       const nextPatch = queuedPatch;
       queuedPatch = null;
 
-      const dpi = await OBR.scene.grid.getDpi();
-      let nextConfig = null;
-
       await OBR.scene.items.updateItems([itemId], (items) => {
         const item = items[0];
         if (!item) return;
         const prev = normalizeConfig(item.metadata?.[META_KEY]);
-        nextConfig = { ...prev, ...nextPatch };
-        item.metadata[META_KEY] = nextConfig;
+        item.metadata[META_KEY] = { ...prev, ...nextPatch };
       });
-
-      const [updatedMap] = await OBR.scene.items.getItems([itemId]);
-      if (updatedMap && nextConfig) {
-        await syncMapEffect(updatedMap, nextConfig, dpi);
-      }
     }
+  } catch (err) {
+    console.error("[Map Scroller] save error:", err);
   } finally {
     isCommitting = false;
   }
