@@ -1,8 +1,8 @@
 {
   "name": "Map Scroller",
-  "version": "1.0.0",
+  "version": "1.0.6",
   "manifest_version": 1,
   "description": "Бесконечная бесшовная прокрутка карты на локальном слое с настройкой скорости, угла, паузы и автоматической маской краев.",
-  "icon": "/map-scroller-owlbear/icon.svg",
-  "background_url": "/map-scroller-owlbear/background.html"
+  "icon": "/ИМЯ_РЕПОЗИТОРИЯ/icon.svg",
+  "background_url": "/ИМЯ_РЕПОЗИТОРИЯ/background.html?v=6"
 }
