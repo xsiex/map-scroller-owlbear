@@ -11,17 +11,73 @@ import {
 } from "./shared.js";
 
 const BASE_PATH = window.location.pathname.replace(/\/[^/]*$/, "");
+const TICK_INTERVAL_MS = 20; // ~50 FPS: плавно на ПК и без перегрузки iPad
 
-/** @type {Map<string, { mapItem: any, config: any, signature: string, tileIds: string[], maskIds: string[] }>} */
+/** @type {Map<string, { mapItem: any, config: any, signature: string, configSig: string, tileIds: string[], maskIds: string[] }>} */
 const rigs = new Map();
 
 let sceneDpi = 150;
 let themeBgColor = "#1e2231";
 let syncInProgress = false;
 let syncPending = false;
-let rafId = null;
 let frameUpdating = false;
-let lastFrameTime = 0;
+let loopRunning = false;
+
+// Таймер через Web Worker не замораживается браузером в скрытом iframe
+let tickWorker = null;
+let fallbackInterval = null;
+
+function initWorker() {
+  if (tickWorker) return true;
+  try {
+    const code = `
+      let timer = null;
+      self.onmessage = (e) => {
+        if (e.data && e.data.cmd === "start") {
+          if (timer) clearInterval(timer);
+          timer = setInterval(() => self.postMessage(0), e.data.interval || 20);
+        } else if (e.data && e.data.cmd === "stop") {
+          if (timer) { clearInterval(timer); timer = null; }
+        }
+      };
+    `;
+    const blob = new Blob([code], { type: "application/javascript" });
+    const url = URL.createObjectURL(blob);
+    tickWorker = new Worker(url);
+    URL.revokeObjectURL(url);
+    tickWorker.onmessage = () => {
+      void tick();
+    };
+    return true;
+  } catch {
+    tickWorker = null;
+    return false;
+  }
+}
+
+function startLoop() {
+  if (loopRunning) return;
+  loopRunning = true;
+  if (initWorker()) {
+    tickWorker.postMessage({ cmd: "start", interval: TICK_INTERVAL_MS });
+  } else {
+    fallbackInterval = setInterval(() => {
+      void tick();
+    }, TICK_INTERVAL_MS);
+  }
+}
+
+function stopLoop() {
+  if (!loopRunning) return;
+  loopRunning = false;
+  if (tickWorker) {
+    tickWorker.postMessage({ cmd: "stop" });
+  }
+  if (fallbackInterval !== null) {
+    clearInterval(fallbackInterval);
+    fallbackInterval = null;
+  }
+}
 
 function resolveMaskColor(config) {
   return !config.maskColor || config.maskColor === "auto"
@@ -48,6 +104,18 @@ function getSignature(mapItem, config) {
     config.maskEnabled,
     resolveMaskColor(config),
     sceneDpi,
+  ].join("|");
+}
+
+function getConfigSignature(config) {
+  return [
+    config.enabled,
+    config.paused,
+    config.speed,
+    config.angle,
+    config.baseOffsetX,
+    config.baseOffsetY,
+    config.anchorTime,
   ].join("|");
 }
 
@@ -92,31 +160,26 @@ function buildRigItems(mapItem, config, now) {
       .build()
   );
 
-  // 4 прямоугольные шторки вокруг исходных границ карты
   const PAD = 8;
   const maskRects = [
-    // Верхняя
     {
       lx: localMinX - tileW - PAD,
       ly: localMinY - tileH - PAD,
       w: tileW * 3 + PAD * 2,
       h: tileH + PAD,
     },
-    // Нижняя
     {
       lx: localMinX - tileW - PAD,
       ly: localMaxY,
       w: tileW * 3 + PAD * 2,
       h: tileH + PAD,
     },
-    // Левая
     {
       lx: localMinX - tileW - PAD,
       ly: localMinY - 1,
       w: tileW + PAD,
       h: tileH + 2,
     },
-    // Правая
     {
       lx: localMaxX,
       ly: localMinY - 1,
@@ -161,6 +224,7 @@ function buildRigItems(mapItem, config, now) {
 async function clearAllLocalItems() {
   rigs.clear();
   stopLoop();
+  frameUpdating = false;
   try {
     const locals = await OBR.scene.local.getItems((item) =>
       Boolean(item.metadata?.[LOCAL_TAG])
@@ -202,7 +266,6 @@ async function syncWithScene(itemsOverride = null) {
     const rigsToReposition = [];
     const now = Date.now();
 
-    // Удаляем локальные копии для отключенных/удаленных карт
     for (const [mapId, rig] of rigs.entries()) {
       if (!activeMaps.has(mapId)) {
         idsToDelete.push(...rig.tileIds, ...rig.maskIds);
@@ -210,9 +273,9 @@ async function syncWithScene(itemsOverride = null) {
       }
     }
 
-    // Создаем или обновляем активные карты
     for (const [mapId, { item, config }] of activeMaps.entries()) {
       const signature = getSignature(item, config);
+      const configSig = getConfigSignature(config);
       const existing = rigs.get(mapId);
 
       if (!existing || existing.signature !== signature) {
@@ -226,13 +289,15 @@ async function syncWithScene(itemsOverride = null) {
             mapItem: item,
             config,
             signature,
+            configSig,
             tileIds: built.tileIds,
             maskIds: built.maskIds,
           });
         }
-      } else {
+      } else if (existing.configSig !== configSig) {
         existing.mapItem = item;
         existing.config = config;
+        existing.configSig = configSig;
         rigsToReposition.push(existing);
       }
     }
@@ -318,50 +383,30 @@ function updateLoopState() {
   }
 }
 
-function startLoop() {
-  if (rafId !== null) return;
-  rafId = requestAnimationFrame(tick);
-}
-
-function stopLoop() {
-  if (rafId !== null) {
-    cancelAnimationFrame(rafId);
-    rafId = null;
-  }
-}
-
-async function tick(ts) {
-  rafId = null;
-  if (!hasRunningRigs() || document.hidden) return;
-
-  // Ограничение ~60 FPS + защита от накопления кадров на планшетах
-  if (!frameUpdating && ts - lastFrameTime >= 16) {
-    frameUpdating = true;
-    lastFrameTime = ts;
-    try {
-      const running = [];
-      for (const rig of rigs.values()) {
-        if (rig.config.enabled && !rig.config.paused && Number(rig.config.speed) !== 0) {
-          running.push(rig);
-        }
-      }
-      if (running.length > 0) {
-        await updateRigPositions(running, Date.now());
-      }
-    } catch {
-      // Игнорируем разовые ошибки во время смены сцены
-    } finally {
-      frameUpdating = false;
+async function tick() {
+  if (!loopRunning || frameUpdating || syncInProgress || document.hidden) return;
+  const running = [];
+  for (const rig of rigs.values()) {
+    if (rig.config.enabled && !rig.config.paused && Number(rig.config.speed) !== 0) {
+      running.push(rig);
     }
   }
+  if (running.length === 0) {
+    stopLoop();
+    return;
+  }
 
-  if (hasRunningRigs() && !document.hidden) {
-    rafId = requestAnimationFrame(tick);
+  frameUpdating = true;
+  try {
+    await updateRigPositions(running, Date.now());
+  } catch {
+    // Игнорируем разовые ошибки во время смены сцены
+  } finally {
+    frameUpdating = false;
   }
 }
 
 function setupContextMenu() {
-  // 1. Кнопка открытия настроек прокрутки
   OBR.contextMenu.create({
     id: `${ID}/menu-settings`,
     icons: [
@@ -393,7 +438,6 @@ function setupContextMenu() {
     },
   });
 
-  // 2. Быстрая пауза / продолжение прямо из меню карты (если прокрутка включена)
   OBR.contextMenu.create({
     id: `${ID}/menu-toggle-pause`,
     icons: [
