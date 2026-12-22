@@ -1,5 +1,5 @@
 import OBR from "https://esm.sh/@owlbear-rodeo/sdk@3";
-import { META_KEY, normalizeConfig } from "./shared.js?v=4";
+import { META_KEY, normalizeConfig, bakeConfigUpdate } from "./shared.js?v=5";
 
 const params = new URLSearchParams(window.location.search);
 const itemId = params.get("itemId");
@@ -8,22 +8,26 @@ const els = {
   enabled: document.getElementById("enabled"),
   panel: document.getElementById("panel"),
   pauseBtn: document.getElementById("pauseBtn"),
+  resetBtn: document.getElementById("resetBtn"),
   speedNum: document.getElementById("speedNum"),
   speedRange: document.getElementById("speedRange"),
   angleNum: document.getElementById("angleNum"),
   angleRange: document.getElementById("angleRange"),
   compass: document.getElementById("compass"),
   reverseBtn: document.getElementById("reverseBtn"),
+  maskEnabled: document.getElementById("maskEnabled"),
+  maskColor: document.getElementById("maskColor"),
+  maskAutoBtn: document.getElementById("maskAutoBtn"),
 };
 
+let themeBg = "#1e2231";
 let currentConfig = normalizeConfig(null);
-let isCommitting = false;
-let queuedPatch = null;
 let throttleTimer = null;
-let pendingThrottlePatch = null;
+let pendingPatch = null;
 
 function applyTheme(theme) {
-  document.documentElement.style.setProperty("--bg", theme.background?.default || "#1e2231");
+  themeBg = theme.background?.default || "#1e2231";
+  document.documentElement.style.setProperty("--bg", themeBg);
   document.documentElement.style.setProperty("--paper", theme.background?.paper || "#2c3147");
   document.documentElement.style.setProperty("--text", theme.text?.primary || "#f3f4f6");
   document.documentElement.style.setProperty("--muted", theme.text?.secondary || "#9ca3af");
@@ -46,42 +50,43 @@ function renderUI(cfg) {
   for (const btn of els.compass.querySelectorAll("button[data-angle]")) {
     btn.classList.toggle("active", Number(btn.dataset.angle) === normAngle);
   }
+
+  els.maskEnabled.checked = Boolean(cfg.maskEnabled);
+  const isAuto = !cfg.maskColor || cfg.maskColor === "auto";
+  els.maskAutoBtn.classList.toggle("active", isAuto);
+  els.maskColor.value = isAuto ? themeBg : cfg.maskColor;
 }
 
 async function commitPatch(patch) {
   if (!itemId) return;
-  queuedPatch = { ...(queuedPatch || {}), ...patch };
-  if (isCommitting) return;
-
-  isCommitting = true;
   try {
-    while (queuedPatch) {
-      const nextPatch = queuedPatch;
-      queuedPatch = null;
-
-      await OBR.scene.items.updateItems([itemId], (items) => {
-        const item = items[0];
-        if (!item) return;
-        const prev = normalizeConfig(item.metadata?.[META_KEY]);
-        item.metadata[META_KEY] = { ...prev, ...nextPatch };
-      });
-    }
+    const dpi = await OBR.scene.grid.getDpi();
+    await OBR.scene.items.updateItems([itemId], (items) => {
+      const item = items[0];
+      if (!item) return;
+      const prev = normalizeConfig(item.metadata?.[META_KEY]);
+      const next = bakeConfigUpdate(prev, patch, item, dpi);
+      if (patch.resetOffset) {
+        next.baseOffsetX = 0;
+        next.baseOffsetY = 0;
+        delete next.resetOffset;
+      }
+      item.metadata[META_KEY] = next;
+    });
   } catch (err) {
-    console.error("[Map Scroller] save error:", err);
-  } finally {
-    isCommitting = false;
+    console.error("[Map Scroller v5] save error:", err);
   }
 }
 
 function schedulePatch(patch) {
-  pendingThrottlePatch = { ...(pendingThrottlePatch || {}), ...patch };
+  pendingPatch = { ...(pendingPatch || {}), ...patch };
   if (throttleTimer) return;
-  throttleTimer = setTimeout(() => {
-    const toSend = pendingThrottlePatch;
-    pendingThrottlePatch = null;
+  throttleTimer = setTimeout(async () => {
+    const toSend = pendingPatch;
+    pendingPatch = null;
     throttleTimer = null;
-    if (toSend) void commitPatch(toSend);
-  }, 80);
+    if (toSend) await commitPatch(toSend);
+  }, 60);
 }
 
 OBR.onReady(async () => {
@@ -108,6 +113,10 @@ OBR.onReady(async () => {
     const paused = !currentConfig.paused;
     renderUI({ ...currentConfig, paused });
     void commitPatch({ paused });
+  });
+
+  els.resetBtn.addEventListener("click", () => {
+    void commitPatch({ resetOffset: true });
   });
 
   const onSpeedInput = (val) => {
@@ -138,5 +147,22 @@ OBR.onReady(async () => {
     const angle = (Number(currentConfig.angle || 0) + 180) % 360;
     renderUI({ ...currentConfig, angle });
     void commitPatch({ angle });
+  });
+
+  els.maskEnabled.addEventListener("change", () => {
+    const maskEnabled = els.maskEnabled.checked;
+    renderUI({ ...currentConfig, maskEnabled });
+    void commitPatch({ maskEnabled });
+  });
+
+  els.maskColor.addEventListener("input", (e) => {
+    const maskColor = e.target.value;
+    renderUI({ ...currentConfig, maskColor });
+    schedulePatch({ maskColor });
+  });
+
+  els.maskAutoBtn.addEventListener("click", () => {
+    renderUI({ ...currentConfig, maskColor: "auto" });
+    void commitPatch({ maskColor: "auto" });
   });
 });
