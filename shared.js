@@ -1,102 +1,108 @@
+import OBR, { buildEffect } from "https://esm.sh/@owlbear-rodeo/sdk@3";
+
 export const ID = "com.custom.map-scroller";
 export const META_KEY = `${ID}/config`;
-export const LOCAL_TAG = `${ID}/local`;
+export const EFFECT_TAG = `${ID}/effect`;
+export const OLD_LOCAL_TAG = `${ID}/local`;
 export const POPOVER_ID = `${ID}/popover`;
 
 export const DEFAULT_CONFIG = {
   enabled: false,
   paused: false,
-  speed: 1.0,        // клеток сетки в секунду
-  angle: 180,        // градусы: 0 = вправо, 90 = вниз, 180 = влево, 270 = вверх
-  maskEnabled: true,
-  maskColor: "auto", // "auto" (фон темы OBR) или "#rrggbb"
-  baseOffsetX: 0,
-  baseOffsetY: 0,
-  anchorTime: 0,
+  speed: 1.0, // клеток сетки в секунду
+  angle: 180, // градусы: 0 = вправо, 90 = вниз, 180 = влево, 270 = вверх
 };
 
 export function normalizeConfig(raw) {
   return { ...DEFAULT_CONFIG, ...(raw || {}) };
 }
 
-export function wrap(value, max) {
-  if (!max || max <= 0) return 0;
-  return ((value % max) + max) % max;
-}
+export function buildScrollSksl(config, mapItem, sceneDpi) {
+  const dpi = sceneDpi || 150;
+  const imgDpi = mapItem.grid?.dpi || dpi;
+  const imgW = mapItem.image?.width || dpi;
+  const imgH = mapItem.image?.height || dpi;
 
-export function localToWorld(origin, lx, ly, rad) {
-  const cos = Math.cos(rad);
-  const sin = Math.sin(rad);
-  return {
-    x: origin.x + lx * cos - ly * sin,
-    y: origin.y + lx * sin + ly * cos,
-  };
-}
+  const sx = Math.abs(mapItem.scale?.x ?? 1) || 1;
+  const sy = Math.abs(mapItem.scale?.y ?? 1) || 1;
 
-export function getMapGeometry(mapItem, sceneDpi) {
-  const imgW = mapItem.image?.width || 0;
-  const imgH = mapItem.image?.height || 0;
-  const imgDpi = mapItem.grid?.dpi || sceneDpi || 150;
-  const dpiScale = (sceneDpi || 150) / imgDpi;
+  // Размер карты в клетках сетки
+  const cellsW = Math.max(0.1, (imgW / imgDpi) * sx);
+  const cellsH = Math.max(0.1, (imgH / imgDpi) * sy);
 
-  const sx = mapItem.scale?.x ?? 1;
-  const sy = mapItem.scale?.y ?? 1;
-  const ox = mapItem.grid?.offset?.x ?? 0;
-  const oy = mapItem.grid?.offset?.y ?? 0;
-
-  const x1 = -ox * dpiScale * sx;
-  const x2 = (imgW - ox) * dpiScale * sx;
-  const y1 = -oy * dpiScale * sy;
-  const y2 = (imgH - oy) * dpiScale * sy;
-
-  const localMinX = Math.min(x1, x2);
-  const localMaxX = Math.max(x1, x2);
-  const localMinY = Math.min(y1, y2);
-  const localMaxY = Math.max(y1, y2);
-
-  return {
-    localMinX,
-    localMaxX,
-    localMinY,
-    localMaxY,
-    tileW: localMaxX - localMinX,
-    tileH: localMaxY - localMinY,
-    rad: ((mapItem.rotation || 0) * Math.PI) / 180,
-  };
-}
-
-export function computeOffset(config, mapItem, sceneDpi, now = Date.now()) {
-  const geom = getMapGeometry(mapItem, sceneDpi);
-  const elapsed =
-    !config.enabled || config.paused || !config.anchorTime
-      ? 0
-      : Math.max(0, (now - config.anchorTime) / 1000);
-
-  const speedPx = (Number(config.speed) || 0) * (sceneDpi || 150);
+  const speedCells = config.paused ? 0 : Number(config.speed) || 0;
   const worldAngleRad = ((Number(config.angle) || 0) * Math.PI) / 180;
-  const localAngleRad = worldAngleRad - geom.rad;
+  const mapRotRad = ((mapItem.rotation || 0) * Math.PI) / 180;
+  const localAngleRad = worldAngleRad - mapRotRad;
 
-  const vx = speedPx * Math.cos(localAngleRad);
-  const vy = speedPx * Math.sin(localAngleRad);
+  const flipX = (mapItem.scale?.x ?? 1) < 0 ? -1 : 1;
+  const flipY = (mapItem.scale?.y ?? 1) < 0 ? -1 : 1;
 
-  const rawX = (Number(config.baseOffsetX) || 0) + vx * elapsed;
-  const rawY = (Number(config.baseOffsetY) || 0) + vy * elapsed;
+  const speedU = ((speedCells * Math.cos(localAngleRad)) / cellsW) * flipX;
+  const speedV = ((speedCells * Math.sin(localAngleRad)) / cellsH) * flipY;
 
-  return {
-    geom,
-    modX: wrap(rawX, geom.tileW),
-    modY: wrap(rawY, geom.tileH),
-  };
+  const uStr = speedU.toFixed(6);
+  const vStr = speedV.toFixed(6);
+
+  return `
+uniform shader scene;
+uniform mat3 modelView;
+uniform vec2 size;
+uniform float time;
+
+half4 main(float2 coord) {
+  vec2 safeSize = max(size, vec2(2.0));
+  vec2 uv = coord / safeSize;
+  vec2 shifted = fract(uv - vec2(${uStr}, ${vStr}) * time);
+  vec2 sampleCoord = clamp(shifted * safeSize, vec2(0.5), safeSize - vec2(0.5));
+  vec2 scenePos = (vec3(sampleCoord, 1.0) * modelView).xy;
+  return scene.eval(scenePos);
+}
+`.trim();
 }
 
-export function bakeConfigUpdate(prevConfig, patch, mapItem, sceneDpi, now = Date.now()) {
-  const current = normalizeConfig(prevConfig);
-  const { modX, modY } = computeOffset(current, mapItem, sceneDpi, now);
-  return {
-    ...current,
-    ...patch,
-    baseOffsetX: modX,
-    baseOffsetY: modY,
-    anchorTime: now,
-  };
+export async function syncMapEffect(mapItem, config, sceneDpi) {
+  const existing = await OBR.scene.items.getItems(
+    (item) => item.metadata?.[EFFECT_TAG] === mapItem.id
+  );
+
+  if (!config.enabled) {
+    if (existing.length > 0) {
+      await OBR.scene.items.deleteItems(existing.map((i) => i.id));
+    }
+    return;
+  }
+
+  const sksl = buildScrollSksl(config, mapItem, sceneDpi);
+
+  if (existing.length > 0) {
+    const [primary, ...duplicates] = existing;
+    if (duplicates.length > 0) {
+      await OBR.scene.items.deleteItems(duplicates.map((i) => i.id));
+    }
+    await OBR.scene.items.updateItems([primary.id], (items) => {
+      const eff = items[0];
+      if (!eff) return;
+      eff.sksl = sksl;
+      eff.layer = mapItem.layer || "MAP";
+      eff.zIndex = (mapItem.zIndex ?? 0) + 0.5;
+      eff.visible = Boolean(mapItem.visible);
+    });
+  } else {
+    const effect = buildEffect()
+      .name("Map Scroll Effect")
+      .effectType("ATTACHMENT")
+      .sksl(sksl)
+      .attachedTo(mapItem.id)
+      .layer(mapItem.layer || "MAP")
+      .zIndex((mapItem.zIndex ?? 0) + 0.5)
+      .locked(true)
+      .disableHit(true)
+      .disableAutoZIndex(true)
+      .visible(Boolean(mapItem.visible))
+      .metadata({ [EFFECT_TAG]: mapItem.id })
+      .build();
+
+    await OBR.scene.items.addItems([effect]);
+  }
 }
