@@ -12,7 +12,7 @@ import {
 } from "./shared.js?v=5";
 
 const BASE_PATH = window.location.pathname.replace(/\/[^/]*$/, "");
-const TICK_INTERVAL_MS = 33; // ~30 FPS: плавно и без перегрузки шины сообщений и iPad
+const TICK_INTERVAL_MS = 33; // ~30 FPS
 
 /** @type {Map<string, { mapItem: any, config: any, signature: string, configSig: string, fallbackAnchor: number, tileIds: string[], maskIds: string[] }>} */
 const rigs = new Map();
@@ -27,31 +27,57 @@ let loggedTickError = false;
 
 let tickWorker = null;
 let fallbackInterval = null;
+let workerWatchdog = null;
+let workerAlive = false;
+let workerFailed = false;
+
+function startFallbackTimer() {
+  if (fallbackInterval !== null) return;
+  console.log("[Map Scroller v6] Using setInterval fallback");
+  fallbackInterval = setInterval(() => {
+    void tick();
+  }, TICK_INTERVAL_MS);
+}
+
+function stopFallbackTimer() {
+  if (fallbackInterval !== null) {
+    clearInterval(fallbackInterval);
+    fallbackInterval = null;
+  }
+}
+
+function clearWatchdog() {
+  if (workerWatchdog !== null) {
+    clearTimeout(workerWatchdog);
+    workerWatchdog = null;
+  }
+}
 
 function initWorker() {
+  if (workerFailed) return false;
   if (tickWorker) return true;
   try {
-    const code = `
-      let timer = null;
-      self.onmessage = (e) => {
-        if (e.data && e.data.cmd === "start") {
-          if (timer) clearInterval(timer);
-          timer = setInterval(() => self.postMessage(0), e.data.interval || 33);
-        } else if (e.data && e.data.cmd === "stop") {
-          if (timer) { clearInterval(timer); timer = null; }
-        }
-      };
-    `;
-    const blob = new Blob([code], { type: "application/javascript" });
-    const url = URL.createObjectURL(blob);
-    tickWorker = new Worker(url);
-    URL.revokeObjectURL(url);
+    tickWorker = new Worker(`${BASE_PATH}/ticker.js?v=6`);
     tickWorker.onmessage = () => {
+      workerAlive = true;
+      clearWatchdog();
       void tick();
+    };
+    tickWorker.onerror = (err) => {
+      console.warn("[Map Scroller v6] Worker error, fallback to setInterval:", err);
+      workerFailed = true;
+      workerAlive = false;
+      clearWatchdog();
+      try {
+        tickWorker?.terminate();
+      } catch {}
+      tickWorker = null;
+      if (loopRunning) startFallbackTimer();
     };
     return true;
   } catch (err) {
-    console.warn("[Map Scroller v5] Worker fallback to setInterval:", err);
+    console.warn("[Map Scroller v6] Worker init failed:", err);
+    workerFailed = true;
     tickWorker = null;
     return false;
   }
@@ -60,27 +86,36 @@ function initWorker() {
 function startLoop() {
   if (loopRunning) return;
   loopRunning = true;
-  const usingWorker = initWorker();
-  console.log(`[Map Scroller v5] Loop started (worker=${usingWorker})`);
-  if (usingWorker) {
+  if (initWorker()) {
     tickWorker.postMessage({ cmd: "start", interval: TICK_INTERVAL_MS });
+    if (!workerAlive) {
+      clearWatchdog();
+      // Если WebKit заблокировал воркер без события ошибки — через 600 мс включится setInterval
+      workerWatchdog = setTimeout(() => {
+        if (loopRunning && !workerAlive) {
+          console.warn("[Map Scroller v6] Worker timeout, fallback to setInterval");
+          workerFailed = true;
+          try {
+            tickWorker?.terminate();
+          } catch {}
+          tickWorker = null;
+          startFallbackTimer();
+        }
+      }, 600);
+    }
   } else {
-    fallbackInterval = setInterval(() => {
-      void tick();
-    }, TICK_INTERVAL_MS);
+    startFallbackTimer();
   }
 }
 
 function stopLoop() {
   if (!loopRunning) return;
   loopRunning = false;
+  clearWatchdog();
   if (tickWorker) {
     tickWorker.postMessage({ cmd: "stop" });
   }
-  if (fallbackInterval !== null) {
-    clearInterval(fallbackInterval);
-    fallbackInterval = null;
-  }
+  stopFallbackTimer();
 }
 
 function resolveMaskColor(config) {
@@ -241,7 +276,7 @@ async function clearAllLocalItems() {
       await OBR.scene.local.deleteItems(locals.map((i) => i.id));
     }
   } catch (err) {
-    console.error("[Map Scroller v5] clear error:", err);
+    console.error("[Map Scroller v6] clear error:", err);
   }
 }
 
@@ -324,7 +359,7 @@ async function syncWithScene(itemsOverride = null) {
 
     updateLoopState();
   } catch (err) {
-    console.error("[Map Scroller v5] sync error:", err);
+    console.error("[Map Scroller v6] sync error:", err);
   } finally {
     syncInProgress = false;
     if (syncPending) {
@@ -421,7 +456,7 @@ async function tick() {
   } catch (err) {
     if (!loggedTickError) {
       loggedTickError = true;
-      console.error("[Map Scroller v5] tick error:", err);
+      console.error("[Map Scroller v6] tick error:", err);
     }
   } finally {
     frameUpdating = false;
@@ -429,90 +464,94 @@ async function tick() {
 }
 
 function setupContextMenu() {
-  OBR.contextMenu.create({
-    id: `${ID}/menu-settings`,
-    icons: [
-      {
-        icon: `${BASE_PATH}/icon.svg`,
-        label: "Прокрутка карты",
-        filter: {
-          every: [
-            { key: "layer", value: "MAP" },
-            { key: "type", value: "IMAGE" },
-          ],
-          max: 1,
-          roles: ["GM"],
+  try {
+    OBR.contextMenu.create({
+      id: `${ID}/menu-settings`,
+      icons: [
+        {
+          icon: `${BASE_PATH}/icon.svg`,
+          label: "Прокрутка карты",
+          filter: {
+            every: [
+              { key: "layer", value: "MAP" },
+              { key: "type", value: "IMAGE" },
+            ],
+            max: 1,
+            roles: ["GM"],
+          },
         },
+      ],
+      onClick(context, elementId) {
+        const target = context.items[0];
+        if (!target) return;
+        OBR.popover.open({
+          id: POPOVER_ID,
+          url: `${BASE_PATH}/popover.html?v=5&itemId=${encodeURIComponent(target.id)}`,
+          width: 290,
+          height: 430,
+          anchorElementId: elementId,
+          anchorOrigin: { horizontal: "CENTER", vertical: "BOTTOM" },
+          transformOrigin: { horizontal: "CENTER", vertical: "TOP" },
+        });
       },
-    ],
-    onClick(context, elementId) {
-      const target = context.items[0];
-      if (!target) return;
-      OBR.popover.open({
-        id: POPOVER_ID,
-        url: `${BASE_PATH}/popover.html?v=5&itemId=${encodeURIComponent(target.id)}`,
-        width: 290,
-        height: 430,
-        anchorElementId: elementId,
-        anchorOrigin: { horizontal: "CENTER", vertical: "BOTTOM" },
-        transformOrigin: { horizontal: "CENTER", vertical: "TOP" },
-      });
-    },
-  });
+    });
 
-  OBR.contextMenu.create({
-    id: `${ID}/menu-toggle-pause`,
-    icons: [
-      {
-        icon: `${BASE_PATH}/play.svg`,
-        label: "Продолжить прокрутку",
-        filter: {
-          every: [
-            { key: "layer", value: "MAP" },
-            { key: "type", value: "IMAGE" },
-            { key: ["metadata", META_KEY, "enabled"], value: true },
-            { key: ["metadata", META_KEY, "paused"], value: true },
-          ],
-          max: 1,
-          roles: ["GM"],
+    OBR.contextMenu.create({
+      id: `${ID}/menu-toggle-pause`,
+      icons: [
+        {
+          icon: `${BASE_PATH}/play.svg`,
+          label: "Продолжить прокрутку",
+          filter: {
+            every: [
+              { key: "layer", value: "MAP" },
+              { key: "type", value: "IMAGE" },
+              { key: ["metadata", META_KEY, "enabled"], value: true },
+              { key: ["metadata", META_KEY, "paused"], value: true },
+            ],
+            max: 1,
+            roles: ["GM"],
+          },
         },
-      },
-      {
-        icon: `${BASE_PATH}/pause.svg`,
-        label: "Пауза прокрутки",
-        filter: {
-          every: [
-            { key: "layer", value: "MAP" },
-            { key: "type", value: "IMAGE" },
-            { key: ["metadata", META_KEY, "enabled"], value: true },
-            { key: ["metadata", META_KEY, "paused"], value: false },
-          ],
-          max: 1,
-          roles: ["GM"],
+        {
+          icon: `${BASE_PATH}/pause.svg`,
+          label: "Пауза прокрутки",
+          filter: {
+            every: [
+              { key: "layer", value: "MAP" },
+              { key: "type", value: "IMAGE" },
+              { key: ["metadata", META_KEY, "enabled"], value: true },
+              { key: ["metadata", META_KEY, "paused"], value: false },
+            ],
+            max: 1,
+            roles: ["GM"],
+          },
         },
+      ],
+      async onClick(context) {
+        const target = context.items[0];
+        if (!target) return;
+        const dpi = await OBR.scene.grid.getDpi();
+        await OBR.scene.items.updateItems([target.id], (items) => {
+          const item = items[0];
+          if (!item) return;
+          const prev = normalizeConfig(item.metadata?.[META_KEY]);
+          item.metadata[META_KEY] = bakeConfigUpdate(
+            prev,
+            { paused: !prev.paused },
+            item,
+            dpi
+          );
+        });
       },
-    ],
-    async onClick(context) {
-      const target = context.items[0];
-      if (!target) return;
-      const dpi = await OBR.scene.grid.getDpi();
-      await OBR.scene.items.updateItems([target.id], (items) => {
-        const item = items[0];
-        if (!item) return;
-        const prev = normalizeConfig(item.metadata?.[META_KEY]);
-        item.metadata[META_KEY] = bakeConfigUpdate(
-          prev,
-          { paused: !prev.paused },
-          item,
-          dpi
-        );
-      });
-    },
-  });
+    });
+  } catch (err) {
+    console.warn("[Map Scroller v6] Context menu skipped:", err);
+  }
 }
 
 OBR.onReady(async () => {
-  console.log("[Map Scroller v5] Background ready");
+  console.log("[Map Scroller v6] Background ready");
   const theme = await OBR.theme.getTheme();
   themeBgColor = theme.background?.default || "#1e2231";
 
